@@ -1147,7 +1147,8 @@ impl FolderView {
         if self.shell_read_only(cx) {
             return;
         }
-        let Some(dir) = self.current_dir() else { return };
+        // (items in a folder opened in the list get their copies beside them)
+        let Some(dir) = self.tree_selection_dir().or_else(|| self.current_dir()) else { return };
         if rf_win::ftp::is_remote(&dir) || crate::archive_view::split(&dir).is_some() {
             return;
         }
@@ -1482,7 +1483,9 @@ impl FolderView {
     /// "Create folder with selection": a new folder here, the selected items moved into it,
     /// then rename the folder inline.
     pub fn folder_with_selection(&mut self, items: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let Some(dir) = self.current_dir() else { return };
+        let opened = self.tree_selection_dir();
+        let in_opened = opened.is_some();
+        let Some(dir) = opened.or_else(|| self.current_dir()) else { return };
         if items.is_empty() {
             return;
         }
@@ -1494,7 +1497,11 @@ impl FolderView {
                     let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
                     let _ = this.update(cx, |v, cx| {
                         crate::status_center::transfer(cx, Transfer::Move, items, folder.clone());
-                        v.expect_new_item(name, true, cx);
+                        if in_opened {
+                            v.tree_expect(Some(folder));
+                        } else {
+                            v.expect_new_item(name, true, cx);
+                        }
                     });
                 }
                 Err(e) => tell_new_item_failed(e, cx),
@@ -1707,9 +1714,14 @@ impl FolderView {
             if let Some(dir) = self.parent_of(ei).map(|d| d.to_path_buf()) {
                 let from = dir.join(&old);
                 let to = dir.join(&new_name);
-                self.set_reselect_renamed(new_name.clone());
-                // (the row shows the new name at once, not the old one until the watcher has seen the rename)
-                self.show_renamed(&old, &new_name);
+                if self.tree_child(ei) {
+                    // (an item in a folder opened in the list: its name alone could be another item's)
+                    self.tree_expect(Some(to.clone()));
+                } else {
+                    self.set_reselect_renamed(new_name.clone());
+                    // (the row shows the new name at once, not the old one until the watcher has seen the rename)
+                    self.show_renamed(&old, &new_name);
+                }
                 let confirm_rx = confirm_extension_change(&old, &new_name, self.entry(ei).is_dir(), window, cx);
                 quiet = confirm_rx.is_none();
                 let handle = window.window_handle();
@@ -1790,7 +1802,9 @@ impl FolderView {
     /// The folder a menu works in: the open folder, or, in a tag's view, which has none of its own (issue 469: right-clicking an item
     /// there did nothing), the first item's folder.
     pub(crate) fn menu_dir(&self, items: &[PathBuf]) -> Option<PathBuf> {
-        self.current_dir().or_else(|| items.first().and_then(|p| p.parent()).map(|p| p.to_path_buf()))
+        // (items in a folder opened in the list: that folder, so that what the menu makes lands beside them)
+        let opened = (!items.is_empty()).then(|| self.tree_selection_dir()).flatten();
+        opened.or_else(|| self.current_dir()).or_else(|| items.first().and_then(|p| p.parent()).map(|p| p.to_path_buf()))
     }
 
     pub fn show_native_menu(&mut self, background: bool, window: &mut Window, cx: &mut Context<Self>) {

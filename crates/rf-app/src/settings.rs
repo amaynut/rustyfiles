@@ -1816,6 +1816,14 @@ dock_own_notifications = 3
         assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().parent_row);
     }
 
+    /// Folders that open inside the list change what a click there can do: off until the user turns it on, and kept once on.
+    #[test]
+    fn details_tree_defaults_off_and_round_trips() {
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().details_tree);
+        let custom = Settings { details_tree: true, ..Default::default() };
+        assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().details_tree);
+    }
+
     #[test]
     fn ctrl_number_tab_settings_default_on_and_round_trip() {
         let d = Settings::default();

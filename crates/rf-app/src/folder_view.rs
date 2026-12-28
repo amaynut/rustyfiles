@@ -57,6 +57,8 @@ mod overlay_again;
 pub(crate) mod compare;
 // (a phone's folder read again by a merge, not from nothing)
 mod shell_merge;
+/// Folders that open in the Details list itself.
+mod tree_rows;
 
 #[derive(Clone)]
 pub(crate) enum RenameInput {
@@ -2202,6 +2204,9 @@ pub struct FolderView {
     pub(crate) entries: Arc<Vec<Entry>>,
     /// Search mode only: parent folder of each entry (aligned with `entries`).
     parents: Vec<Arc<std::path::Path>>,
+    /// The folders opened in the Details list (`tree_rows.rs`): their items come after the open folder's own in `entries`, and
+    /// `parents` is filled then too.
+    tree: tree_rows::TreeRows,
     /// Tag view only: the paths the open tag listing was made from, so a tag change elsewhere reloads it (tail of PR #470).
     tag_paths: Vec<PathBuf>,
     /// Shell folders only: what the shell knows about each entry (aligned with `entries`).
@@ -2872,6 +2877,7 @@ impl FolderView {
             grouped_at: 0,
             cloud_cache: Default::default(),
             parents: Vec::new(),
+            tree: Default::default(),
             tag_paths: Vec::new(),
             shell_items: Vec::new(),
             shell_kept: std::collections::HashSet::new(),
@@ -3336,6 +3342,8 @@ impl FolderView {
             && !self.grouped()
             && let Some(vi) = row
             && let Some(&ei) = self.visible.get(vi)
+            // (found again by its name among the folder's own items)
+            && !self.tree_child(ei)
         {
             let from_top = rh * vi as f32 + y;
             self.row_memory.push((path, self.entries[ei as usize].name.to_string(), from_top));
@@ -4508,6 +4516,7 @@ impl FolderView {
         if self.column_cache.len() != columns {
             cx.notify();
         }
+        self.tree_touched(touched, cx);
         let Some(path) = self.location().path() else { return };
         let Some(remote) = touched.changed(path) else { return };
         if !remote && self._watch.is_some() {
@@ -4835,6 +4844,7 @@ impl FolderView {
             self.grouped_at = 0;
             self.photo_aspects.clear();
             self.parents.clear();
+            self.tree_forget();
             self.shell_items.clear();
             self.shell_kept.clear();
             self.shell_kept_ix.clear();
@@ -5582,7 +5592,7 @@ impl FolderView {
         }
         if let Some((names, until)) = self.reselect_many.take() {
             let want: HashSet<&str> = names.iter().map(String::as_str).collect();
-            let found: Vec<usize> = self.visible.iter().enumerate().filter(|&(_, &i)| want.contains(&*self.entries[i as usize].name)).map(|(vi, _)| vi).collect();
+            let found: Vec<usize> = self.visible.iter().enumerate().filter(|&(_, &i)| !self.tree_child(i) && want.contains(&*self.entries[i as usize].name)).map(|(vi, _)| vi).collect();
             if !found.is_empty() {
                 self.selected.clear();
                 for &vi in &found {
@@ -5607,7 +5617,7 @@ impl FolderView {
         }
         // (the listing no longer holds the old name of a rename that was under way: it landed, and the rows show their own names)
         if let Some((old, _)) = &self.renamed
-            && !self.entries.iter().any(|e| *e.name == **old)
+            && !self.own_entries().iter().any(|e| *e.name == **old)
         {
             self.renamed = None;
         }
@@ -5627,7 +5637,7 @@ impl FolderView {
                 if drive {
                     self.shell_items.get(i as usize).and_then(|item| item.fs_path.as_deref()) == Some(Path::new(&name))
                 } else {
-                    &*self.entries[i as usize].name == name
+                    !self.tree_child(i) && &*self.entries[i as usize].name == name
                 }
             }) {
                 self.select_only(vi);
@@ -5688,7 +5698,7 @@ impl FolderView {
                 .place_row
                 .take()
                 .filter(|_| self.view_mode == ViewMode::Details && !self.grouped())
-                .and_then(|(name, at)| self.visible.iter().copied().find(|&ei| *self.entries[ei as usize].name == *name).map(|ei| (ei, at)));
+                .and_then(|(name, at)| self.visible.iter().copied().find(|&ei| !self.tree_child(ei) && *self.entries[ei as usize].name == *name).map(|ei| (ei, at)));
             if let Some((ei, at)) = row {
                 self.back_row = Some(self.entries[ei as usize].name.to_string());
                 self.scroll.0.borrow_mut().deferred_scroll_to_item = None;
@@ -5705,7 +5715,7 @@ impl FolderView {
         if let Some(file) = self.open_after_load.take() {
             let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
             if self.location().path() == file.parent() && let Some(name) = name {
-                match self.visible.iter().position(|&i| *self.entries[i as usize].name == *name) {
+                match self.visible.iter().position(|&i| !self.tree_child(i) && *self.entries[i as usize].name == *name) {
                     Some(vi) => {
                         self.select_only(vi);
                         let line = self.scroll_line(vi);
@@ -5791,7 +5801,13 @@ impl FolderView {
             return;
         }
         let Some(new_entries) = self.soft_pending.take() else { return };
+        // (what is in the opened folders is no part of this listing, which goes by names: out before it and back after)
+        self.tree_stale();
+        let kept = self.tree_unmount();
         self.swap_in(new_entries, view, None, None, cx);
+        if let Some(kept) = kept {
+            self.tree_mount(kept, cx);
+        }
     }
 
     /// Changed entries read from the disk (the folder watcher): `found` is each changed name
@@ -5807,10 +5823,11 @@ impl FolderView {
                 self.overlay_again.file_changed(e.name.clone(), now);
             }
         }
+        let kept = self.tree_unmount();
         // (a sort by tag keeps the ranks of the changed files, so that a modified tagged file stays where it was)
         let old_ranks = self.sortx_fresh_ranks();
         let old_n = self.entries.len();
-        let EntryPatch { fresh, remap, kept, gone_ranks, overwritten } = patch_entries(&self.entries, found, old_ranks.as_deref().map(|r| r.as_slice()));
+        let EntryPatch { fresh, remap, kept: stayed, gone_ranks, overwritten } = patch_entries(&self.entries, found, old_ranks.as_deref().map(|r| r.as_slice()));
         #[cfg(not(windows))]
         let _ = overwritten;
         #[cfg(windows)]
@@ -5821,7 +5838,7 @@ impl FolderView {
             // (a sort by tag or path has its ranks by entry index: the order is made again, not patched)
             Some((sort, generation, s)) if *sort == self.sort && *generation == self.entries_gen && s.len() == old_n && !sort.key.needs_ranks() => {
                 let mut v: Vec<u32> = s.iter().filter_map(|&i| Some(remap[i as usize]).filter(|&j| j != u32::MAX)).collect();
-                for j in kept..fresh.len() {
+                for j in stayed..fresh.len() {
                     let pos = v.partition_point(|&x| self.sort.compare_then(&self.sort_then, &fresh[x as usize], &fresh[j]) == std::cmp::Ordering::Less);
                     v.insert(pos, j as u32);
                 }
@@ -5831,7 +5848,7 @@ impl FolderView {
             // come in by their rank) instead of sorted again on this thread; new ranks are made right after
             Some((sort, generation, s)) if *sort == self.sort && *generation == self.entries_gen && s.len() == old_n && sort.key.needs_ranks() => {
                 old_ranks.as_ref().map(|r| {
-                    rf_core::sortkeys::patch_ranked(&self.sort, &fresh, kept, s, &remap, r, |e| {
+                    rf_core::sortkeys::patch_ranked(&self.sort, &fresh, stayed, s, &remap, r, |e| {
                         gone_ranks.get(folded(&e.name, &mut String::new())).copied().unwrap_or(rf_core::sortkeys::NO_RANK)
                     })
                 })
@@ -5839,7 +5856,10 @@ impl FolderView {
             _ => None,
         };
         self.soft_started = Instant::now();
-        self.swap_in(fresh, None, sorted, Some((&remap, kept)), cx);
+        self.swap_in(fresh, None, sorted, Some((&remap, stayed)), cx);
+        if let Some(kept) = kept {
+            self.tree_mount(kept, cx);
+        }
     }
 
     /// Puts a new listing of the same folder in place, keeping the selection, the cursor and a
@@ -6172,7 +6192,8 @@ impl FolderView {
         }
     }
 
-    fn install_view(&mut self, view: View) {
+    fn install_view(&mut self, mut view: View) {
+        self.tree_arrange(&mut view);
         // (installed only when it matches the current entries: see try_install_view)
         let cursor_at = self.cursor.map(|c| (c, self.visible.get(c).copied()));
         let anchor_at = self.anchor.map(|a| (a, self.visible.get(a).copied()));
@@ -7290,7 +7311,7 @@ impl FolderView {
     /// Items a command acts on: the marked ones, else (Total Commander's keys) the one under the cursor. Entry numbers, in order.
     fn acted_on(&self) -> Vec<u32> {
         let under_cursor = self.cursor.and_then(|c| self.visible.get(c)).copied();
-        acted_on_of(&self.selected, self.tc_on, under_cursor, &self.visible)
+        self.tree_outermost(acted_on_of(&self.selected, self.tc_on, under_cursor, &self.visible))
     }
 
     /// Moves the keyboard focus (the outline) without touching the selection: the Explorer walk with Ctrl+arrows, whose
@@ -10215,6 +10236,7 @@ impl FolderView {
         // 581: Enter pressed again at once opened the old name, "the folder does not exist")
         if let Some((old, new)) = &self.renamed
             && **old == *name
+            && !self.tree_child(ei)
         {
             let renamed = dir.join(&**new);
             if renamed.exists() {
@@ -10451,6 +10473,7 @@ impl FolderView {
     /// A rename did not happen (the answer was no, the name was taken, the system refused): the row shows its own name again.
     pub(crate) fn rename_failed(&mut self, cx: &mut Context<Self>) {
         self.clear_reselect();
+        self.tree_expect(None);
         if self.renamed.take().is_some() {
             cx.notify();
         }
@@ -10972,7 +10995,7 @@ impl FolderView {
     /// The item's new path when it was just renamed and the rename has not landed on the disk yet.
     fn pending_rename(&self, ei: u32) -> Option<PathBuf> {
         let (old, new) = self.renamed.as_ref()?;
-        if **old != *self.entries.get(ei as usize)?.name {
+        if self.tree_child(ei) || **old != *self.entries.get(ei as usize)?.name {
             return None;
         }
         let target = self.parent_of(ei)?.join(&**new);
@@ -11876,12 +11899,12 @@ impl FolderView {
         let style = window.text_style();
         let size = style.font_size.to_pixels(window.rem_size());
         // (the longest names by their letters: measuring every one of 100 000 would hold the frame)
-        let mut names: Vec<&str> = self.visible.iter().filter_map(|&i| self.entries.get(i as usize)).map(|e| e.name.as_ref()).collect();
-        names.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
+        let mut names: Vec<(&str, f32)> = self.visible.iter().filter_map(|&i| Some((self.entries.get(i as usize)?.name.as_ref(), self.tree_chrome(i, cx)))).collect();
+        names.sort_by_key(|(n, _)| std::cmp::Reverse(n.chars().count()));
         let widest = names
             .iter()
             .take(400)
-            .map(|n| f32::from(window.text_system().layout_line(*n, size, &[style.to_run(n.len())], None).width))
+            .map(|(n, indent)| indent + f32::from(window.text_system().layout_line(*n, size, &[style.to_run(n.len())], None).width))
             .fold(0., f32::max);
         let checkbox = if cx.global::<crate::settings::Settings>().show_checkboxes { 24. } else { 0. };
         // the icon + gap 8 + the cell's padding 16, and a little air
@@ -12169,7 +12192,7 @@ impl FolderView {
             let is_cursor = self.cursor == Some(vi);
             // (hidden, a cloud file not on this PC, or cut: issue 201)
             let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)));
-            let name: SharedString = crate::rtl::display_text(&self.row_label(e, ext, renamed.as_ref())).into();
+            let name: SharedString = crate::rtl::display_text(&self.row_label(e, ext, renamed.as_ref().filter(|_| !self.tree_child(ei)))).into();
             let picture = self.row_picture(&row_icons, ei, Some(ei as usize), cx);
             let overlay = self.overlay_of(ei, row_icons.side, cx);
             let mut sync_icons = self.sync_icons(ei, vi, col_sync, false, &p, cx);
@@ -12266,7 +12289,7 @@ impl FolderView {
             let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
             let renaming_row = rename_input.is_some();
             // the box grows over the columns after Name, which stay where they are, when the name being typed is wider than its column
-            let grow = rename_input.as_ref().map_or(0., |inp| self.details_rename_grow(&inp.value(cx), f32::from(row_icons.side), window, cx));
+            let grow = rename_input.as_ref().map_or(0., |inp| self.details_rename_grow(&inp.value(cx), f32::from(row_icons.side) + self.tree_chrome(ei, cx), window, cx));
             let hand = hand_cursor(single_click, e.is_dir());
             let name_el: AnyElement = match rename_input {
                 // the box grows to the left (border + padding) so the text keeps its place
@@ -12306,7 +12329,7 @@ impl FolderView {
                     let plain = if names_only {
                         Self::name_target(plain, vi, ei, false, hover_select, hand, cx)
                     } else { plain.into_any_element() };
-                    if arriving.iter().any(|n| n.eq_ignore_ascii_case(&e.name)) {
+                    if !self.tree_child(ei) && arriving.iter().any(|n| n.eq_ignore_ascii_case(&e.name)) {
                         // still being written into: an arrow that breathes beside the name, until the transfer is over
                         h_flex()
                             .min_w_0()
@@ -12331,6 +12354,7 @@ impl FolderView {
                 .aria_label(name.clone())
                 .when(a11y, |d| d.aria_description(a11y_item_description(e, dir_size.as_deref())))
                 .aria_selected(selected)
+                .when(self.tree_shown() && e.is_dir(), |d| d.aria_expanded(self.tree_is_open(ei)))
                 .when(is_cursor, |d| d.aria_active_descendant())
                 .group("rowgrp")
                 .h(row_h)
@@ -12425,6 +12449,8 @@ impl FolderView {
                         .when(grid_lines.columns(), |d| d.relative().child(column_line(&p)))
                         // Settings → "Show checkboxes when selecting items"
                         .when(checkboxes, |d| d.child(self.selection_check(vi, selected, "rowgrp", &p, cx)))
+                        // Settings → "Open folders inside the list": the indent and the arrow
+                        .children(self.tree_arrow_cell(ei, &p, cx))
                         .child(div().flex_shrink_0().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.icon_hit = true)).child(download_marked(link_marked(
                             faded(picture, dim, row_icons.side),
                             row_icons.side,
@@ -12434,6 +12460,7 @@ impl FolderView {
                             Self::name_target(d, vi, ei, true, hover_select, hand, cx)
                         } else { d.into_any_element() }))
                         .child(name_el)
+                        .children((grow == 0. && self.tree_failed(ei)).then(|| div().flex_shrink_0().text_xs().text_color(p.text_tertiary).child(t!("Açılamadı"))))
                         // (the badges leave their room to a rename box that has outgrown the column)
                         // encrypted: an archive member that needs a password, or an EFS file
                         .children((grow == 0. && e.attrs & rf_core::attrs::ENCRYPTED != 0).then(|| Icon::new(L::Lock).size(icon::XS).text_color(p.text_secondary)))
@@ -16187,6 +16214,7 @@ impl Render for FolderView {
         if self.cloud_generation.is_some_and(|g| !crate::hyperdrive::is_current(g)) {
             self.load_inner(false, cx);
         }
+        self.tree_sync(cx);
         self.overlay_again.hwnd = crate::look::window::hwnd_of(window);
         self.tc_on = cx.global::<crate::settings::Settings>().tc_keys;
         self.tc_unmark = cx.global::<crate::settings::Settings>().tc_arrows_unmark;
@@ -16335,7 +16363,7 @@ impl Render for FolderView {
                 }
                 ViewMode::Grid => this.key_move(this.arrow_step(-1), cx),
                 ViewMode::Columns => this.up(cx),
-                ViewMode::Details => {}
+                ViewMode::Details => this.tree_arrow(gpui::layout_rtl(), cx),
             }
             }))
             .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
@@ -16354,7 +16382,7 @@ impl Render for FolderView {
                         this.open_entry(ei, cx);
                     }
                 }
-                ViewMode::Details => {}
+                ViewMode::Details => this.tree_arrow(!gpui::layout_rtl(), cx),
             }
             }))
             .on_action(cx.listener(|this, _: &ExtendLeft, _, cx| {

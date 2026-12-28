@@ -81,6 +81,10 @@ impl FolderView {
         if order.len() < 2 {
             return false;
         }
+        // (the items are found again by their names after a change on the disk, and only the open folder's own can be)
+        if self.tree_child_selected() {
+            return false;
+        }
         let Some(dir) = self.parent_of(order[0]).map(|d| d.to_path_buf()) else { return false };
         if rf_win::ftp::is_remote(&dir)
             || order.iter().any(|&ei| self.parent_of(ei) != Some(dir.as_path()))

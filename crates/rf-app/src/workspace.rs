@@ -5904,6 +5904,8 @@ impl Workspace {
         let views: Vec<Entity<FolderView>> =
             self.tabs.iter().flat_map(|t| std::iter::once(t.left.clone()).chain(t.right.clone())).collect();
         for v in views {
+            // (and the folders opened in its Details list are watched too)
+            v.update(cx, |v, cx| v.tree_release(|here| paths.iter().any(|p| goes_with(here, p)), cx));
             let Some(here) = v.read(cx).location().path().map(Path::to_path_buf) else { continue };
             let gone = paths.iter().find(|p| goes_with(&here, p));
             if let Some(parent) = gone.and_then(|p| p.parent()).map(Path::to_path_buf) {

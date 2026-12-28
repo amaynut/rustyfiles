@@ -1648,6 +1648,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Klasör diğer bölmede açılır, bu bölme olduğu yerde kalır. Tek bölmede yukarıdaki ayar geçerlidir.", "The folder opens in the other pane, and this one stays where it is. With a single pane the setting above applies."),
     ("Listenin başında üst klasör (..) satırı", "Parent folder (..) row at the top of the list"),
     ("Ayrıntılar ve Izgara görünümünde. Çift tıklamak ya da üzerindeyken Enter üst klasöre çıkar; seçilmez, sayılmaz, sürüklenmez.", "In the Details and Grid views. A double-click, or Enter while it has the keyboard, goes up a folder; it is never selected, counted or dragged."),
+    ("Klasörleri listenin içinde aç", "Open folders inside the list"),
+    ("Ayrıntılar görünümünde klasörlerin yanındaki ok, içindekileri altında girintili olarak gösterir. Sağ ve Sol ok tuşları da açar ve kapatır.", "In the Details view, the arrow beside a folder shows what is in it, indented below. The Right and Left arrow keys open and close it too."),
     ("Satırın boş yerinden sürükleyince seçim kutusu çizilsin", "A drag from a row's empty part draws a selection box"),
     ("Ayrıntılar'da seçim kutusu yalnızca sütunların içinden başlasın", "In Details, a selection box starts only inside the columns"),
     ("Son sütunun sağındaki ve son satırın altındaki boş yerden sürüklemek seçim kutusu çizmez; bir satırın boş yerinden sürüklemek çizer.", "A drag from the empty space right of the last column or below the last row draws no selection box; a drag from a row's empty space does."),
