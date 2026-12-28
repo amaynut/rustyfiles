@@ -2055,6 +2055,8 @@ pub struct Settings {
     /// A ".." row first in the file list, the folder above, as in Total Commander: a double click or Enter on it goes up. It is no
     /// item (nothing selects, counts, drags or deletes it). Off.
     pub parent_row: bool,
+    /// In the Details view a folder has an arrow that opens it in the list, with what is in it indented under it. Off.
+    pub details_tree: bool,
     /// In the Details and Columns views a press on the empty space of a row starts a selection box, as in Explorer (issue 239). Off:
     /// the item is dragged from anywhere on its row, as before 0.9.9 (asked for on Discord, 2026-11-24: "It feels off").
     pub row_selection_box: bool,
@@ -3274,6 +3276,7 @@ impl Default for Settings {
             double_click_up: true,
             middle_click_up: false,
             parent_row: false,
+            details_tree: false,
             row_selection_box: true,
             details_box_in_columns: false,
             details_name_only: false,

@@ -796,7 +796,7 @@ impl FolderView {
             id: handle.id,
             purpose,
             base,
-            entries: self.entries.clone(),
+            entries: self.tree_entries_from_here(),
             name: name.clone(),
             kind: kind_of(&name),
             spec: SortSpec { dir, ..self.sort },

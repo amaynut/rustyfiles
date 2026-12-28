@@ -6808,6 +6808,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Ayrıntılar ve Izgara görünümünde. Çift tıklamak ya da üzerindeyken Enter üst klasöre çıkar; seçilmez, sayılmaz, sürüklenmez.")),
         sw("parent-row", p, s.parent_row, |s, v| s.parent_row = v),
     ));
+    v.push(card(
+        p,
+        L::ListTree,
+        t!("Klasörleri listenin içinde aç"),
+        Some(t!("Ayrıntılar görünümünde klasörlerin yanındaki ok, içindekileri altında girintili olarak gösterir. Sağ ve Sol ok tuşları da açar ve kapatır.")),
+        sw("details-tree", p, s.details_tree, |s, v| s.details_tree = v),
+    ));
 
     // Files and folders › Clicking and selecting (design 1.4.3, M17): its rows in three groups; the folder size on hover went to
     // Folder sizes, the pasted picture's format to Copy and move, and "Open folders in a new tab" to Opening folders and windows
