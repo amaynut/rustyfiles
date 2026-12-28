@@ -78,8 +78,9 @@ fn same_listing(a: &[Entry], b: &[Entry]) -> bool {
 /// after the first `roots` stands under.
 ///
 /// A folder that the filter leaves out is shown all the same when something in it is found, unless `may_show` says no (a hidden
-/// folder). In groups it is the open folder's own items that are grouped and counted, and what is in them follows them.
-fn arrange(view: &mut View, roots: usize, up: &[u32], may_show: impl Fn(u32) -> bool) {
+/// folder). In groups it is the open folder's own items that are grouped and counted, and what is in them follows them: `regroup`
+/// makes the groups of the items it is given, as the view's own were made before such a folder was back among them.
+fn arrange(view: &mut View, roots: usize, up: &[u32], may_show: impl Fn(u32) -> bool, regroup: impl Fn(&dyn Fn(u32) -> bool) -> View) {
     let parent = |i: u32| (i as usize).checked_sub(roots).map_or(NO_PARENT, |n| up[n]);
     let mut shown = vec![false; view.len];
     for &i in &view.visible {
@@ -116,21 +117,19 @@ fn arrange(view: &mut View, roots: usize, up: &[u32], may_show: impl Fn(u32) -> 
         }
     } else {
         let mut groups: Vec<(SharedString, Vec<u32>)> = Vec::new();
-        for r in &view.rows {
+        let own = regroup(&|i| parent(i) == NO_PARENT && shown[i as usize]);
+        for r in &own.rows {
             match r {
                 Row::Header(label, _) => groups.push((label.clone(), Vec::new())),
                 Row::Item(vi) => {
-                    let i = view.visible[*vi];
-                    if parent(i) == NO_PARENT
-                        && let Some((_, items)) = groups.last_mut()
-                    {
-                        items.push(i);
+                    if let Some((_, items)) = groups.last_mut() {
+                        items.push(own.visible[*vi]);
                     }
                 }
             }
         }
         let (mut rows, mut row_of_vi) = (Vec::new(), Vec::new());
-        for (label, items) in groups.into_iter().filter(|(_, items)| !items.is_empty()) {
+        for (label, items) in groups {
             rows.push(Row::Header(label, items.len()));
             for i in items {
                 let from = out.len();
@@ -212,12 +211,14 @@ impl FolderView {
         self.tree.roots.is_some()
     }
 
-    /// A view about to be put in place gets the tree's order ([`arrange`]).
-    pub(super) fn tree_arrange(&self, view: &mut View) {
+    /// A view about to be put in place gets the tree's order ([`arrange`]). `extra`: what it was grouped with.
+    pub(super) fn tree_arrange(&self, view: &mut View, extra: Extra) {
         let Some(roots) = self.tree.roots.filter(|_| !self.tree.up.is_empty() && view.len == self.entries.len()) else { return };
         // (without what is typed and picked: only whether hidden items are shown)
         let shows = Filter { query: String::new(), picks: Default::default(), ..self.filter.clone() };
-        arrange(view, roots, &self.tree.up, |i| shows.accepts(&self.entries[i as usize]));
+        let sorted = view.sorted.clone();
+        let regroup = |keep: &dyn Fn(u32) -> bool| view_of_kept(&self.entries, sorted.clone(), Some(keep), &shows, self.sort, self.sort_then, self.group, extra);
+        arrange(view, roots, &self.tree.up, |i| shows.accepts(&self.entries[i as usize]), regroup);
     }
 
     fn tree_path(&self, ei: u32) -> Option<PathBuf> {
@@ -651,7 +652,7 @@ impl FolderView {
 #[cfg(test)]
 mod tests {
     // (not `super::*`: GPUI's own `test` would come with it)
-    use super::{Entry, Filter, GroupBy, Row, SortSpec, SortThen, View, arrange, compute_view, outermost};
+    use super::{Entry, Filter, GroupBy, Row, SortSpec, SortThen, View, arrange, compute_view, outermost, view_of_kept};
 
     fn entry(name: &str, dir: bool) -> Entry {
         let kind = if dir { rf_core::EntryKind::Dir } else { rf_core::EntryKind::File };
@@ -667,7 +668,9 @@ mod tests {
     fn names(entries: &[Entry], query: &str, group: GroupBy, may_show: bool) -> (Vec<String>, View) {
         let filter = Filter { query: query.into(), ..Default::default() };
         let mut view = compute_view(entries, &filter, SortSpec::default(), SortThen::default(), group, None);
-        arrange(&mut view, 2, &sample().1, |_| may_show);
+        let sorted = view.sorted.clone();
+        let regroup = |keep: &dyn Fn(u32) -> bool| view_of_kept(entries, sorted.clone(), Some(keep), &Filter::default(), SortSpec::default(), SortThen::default(), group, None);
+        arrange(&mut view, 2, &sample().1, |_| may_show, regroup);
         (view.visible.iter().map(|&i| entries[i as usize].name.to_string()).collect(), view)
     }
 
@@ -697,6 +700,17 @@ mod tests {
         for (vi, &r) in view.row_of_vi.iter().enumerate() {
             assert!(matches!(view.rows[r], Row::Item(i) if i == vi));
         }
+    }
+
+    /// The folder that is back for what was found in it is in its group too: it had none, and the found item was not shown.
+    #[test]
+    fn in_groups_a_found_item_brings_the_folders_it_is_in() {
+        let (entries, _) = sample();
+        let (shown, view) = names(&entries, "deep", GroupBy::Name, true);
+        assert_eq!(shown, ["b", "c", "deep.txt"]);
+        assert!(matches!(view.rows[..], [Row::Header(_, 1), Row::Item(0), Row::Item(1), Row::Item(2)]));
+        assert_eq!(view.row_of_vi, [1, 2, 3]);
+        assert!(names(&entries, "deep", GroupBy::Name, false).0.is_empty());
     }
 
     #[test]

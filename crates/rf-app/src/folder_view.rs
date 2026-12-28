@@ -6024,13 +6024,15 @@ impl FolderView {
                     compute_view_ranked(&self.entries, &self.filter, self.sort, self.sort_then, self.group, extra, ranks.as_deref().map(|r| r.as_slice()))
                 }
             };
-            match self.filter.picks.tagged_paths() {
+            let mut view = match self.filter.picks.tagged_paths() {
                 Some(paths) => {
                     let tagged = |i: u32| self.entries[i as usize].is_dir() || self.path_of(i).is_some_and(|p| paths.contains(&rf_core::navtree::norm(&p)) != self.filter.picks.without_tagged);
                     view_of_kept(&self.entries, view.sorted, Some(&tagged), &self.filter, self.sort, self.sort_then, self.group, extra)
                 }
                 None => view,
-            }
+            };
+            self.tree_arrange(&mut view, extra);
+            view
         };
         self.install_view(view);
     }
@@ -6179,12 +6181,13 @@ impl FolderView {
         match view {
             // (a grouping that needs the tag store or the parents was not computed off this thread)
             // (nor a filter that needs them)
-            Some(v)
+            Some(mut v)
                 if v.len == self.entries.len()
                     && v.spec == (self.filter.clone(), self.sort, self.group, self.sort_then)
                     && !self.group.needs_extra()
                     && self.filter.picks.tagged_paths().is_none() =>
             {
+                self.tree_arrange(&mut v, None);
                 self.install_view(v);
                 true
             }
@@ -6192,8 +6195,7 @@ impl FolderView {
         }
     }
 
-    fn install_view(&mut self, mut view: View) {
-        self.tree_arrange(&mut view);
+    fn install_view(&mut self, view: View) {
         // (installed only when it matches the current entries: see try_install_view)
         let cursor_at = self.cursor.map(|c| (c, self.visible.get(c).copied()));
         let anchor_at = self.anchor.map(|a| (a, self.visible.get(a).copied()));
